@@ -1,4 +1,4 @@
-const mailServer='https://takoyaki-2026.keyzhu098.workers.dev',api=async(op,data)=>{
+const mailServer='https://takoyaki232-mail.pages.dev',api=async(op,data)=>{
 const res=await fetch(mailServer+'/api/'+op,{signal:AbortSignal.timeout(8000),...(data?{method:'POST',headers:{'Content-Type':'application/json','X-Key-Mail':'2026'},body:JSON.stringify(data)}:{cache:'no-store'})})
 if(!res.ok)throw Error('request failed')
 return res.json()}
