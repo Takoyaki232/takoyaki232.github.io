@@ -104,32 +104,84 @@ const openBooth=(()=>{
     el.showModal()
    })
   }
+  let visitor
+  try{
+   visitor=localStorage.getItem('gallery-viewer-v1')
+   if(!/^[a-f0-9]{48}$/.test(visitor)){
+    visitor=random()
+    localStorage.setItem('gallery-viewer-v1',visitor)
+   }
+  }catch{visitor=null}
+  function heart(row,place="wall"){
+   const b=document.createElement('button')
+   b.className='gemHeart'
+   b.innerHTML='<svg aria-hidden="true" viewBox="0 0 16 14"><path d="M1 3H3V1H6V2H7V3H9V2H10V1H13V3H15V7H13V9H11V11H9V13H7V11H5V9H3V7H1Z"/></svg><span></span>'
+   const draw=()=>{
+    b.setAttribute('aria-pressed',String(!!row.liked))
+    b.setAttribute('aria-label',(row.liked?'取消点赞':'点赞')+'，作品 '+row.id+'，'+row.likes+' 赞')
+    b.lastChild.textContent=row.likes
+    b.disabled=!!row.pending
+   }
+   ;(row.draws??=new Map()).set(place,draw)
+   b.onclick=async()=>{
+    if(row.pending)return
+    if(!visitor){status('请允许浏览器存储后再点赞');return}
+    row.pending=true
+    row.draws.forEach(fn=>fn())
+    try{
+     const state=await api('gallery',{action:'heart',art:row.id,liked:!row.liked,token:visitor})
+     row.liked=state.liked;row.likes=state.likes
+    }catch{if(b.isConnected)status('点赞未同步，请再试一次')}
+    finally{row.pending=false;row.draws.forEach(fn=>fn())}
+   }
+   draw();return b
+  }
+  let resume=null
   function gallery(){
+   resume=null
    screen('GALLERY','作品墙','<div id="jbList"></div><button id="jbNew"></button>','CREATE',start,close)
-   const list=$('jbList'),id=epoch
+   const list=$('jbList'),wallStatus=$('jbStatus')
    $('jbNew').textContent=draft?'继续创作':'＋ 开始创作'
    $('jbNew').onclick=start
    function start(){if(art)edit(draft||{shape:0,color:0,note:'',gems:[]})}
    function add(d,row){
     const btn=document.createElement('button'),tile=document.createElement('canvas')
     tile.width=tile.height=360;paint(tile,d,art)
-    btn.append(tile,row?'NO. '+String(row.id).padStart(3,'0'):'样例 · 试做')
-    btn.onclick=()=>view(d,row);list.append(btn)
+    const card=document.createElement('div'),meta=document.createElement('div')
+    card.className='gemCard';meta.className='gemMeta';btn.className='gemOpen'
+    btn.setAttribute('aria-label','查看 '+(d.note||'作品 '+row?.id))
+    btn.append(tile);meta.append(row?'NO. '+String(row.id).padStart(3,'0'):'样例 · 试做')
+    if(row&&Number.isInteger(row.likes))meta.append(heart(row))
+    btn.onclick=()=>{
+     const nodes=[...root.children],top=list.scrollTop
+     resume=()=>{
+      if(downloadURL){URL.revokeObjectURL(downloadURL);downloadURL=null}
+      root.replaceChildren(...nodes);epoch++;list.scrollTop=top
+      btn.focus({preventScroll:true});resume=null
+      if(loadNext)nearEnd()
+     }
+     view(d,row)
+    }
+    card.append(btn,meta);list.append(card)
    }
+   let loadNext=null
+   function nearEnd(){if(loadNext&&list.scrollHeight-list.scrollTop-list.clientHeight<160)loadNext()}
+   list.onscroll=nearEnd
    async function more(before){
-    status('正在读取作品…')
+    wallStatus.textContent='正在读取作品…'
     try{
      art=await assets();await document.fonts.ready
-     const result=await api('gallery'+(before?'?before='+before:''))
-     if(id!==epoch)return
+     const result=await api('gallery',{action:'wall',before,token:visitor||random()}).catch(()=>api('gallery'+(before?'?before='+before:'')))
+     if(!list.isConnected&&!resume)return
      owner=result.owner
      for(const row of result.rows)add(JSON.parse(row.design),row)
-     if(result.rows.length===12){
-      const next=document.createElement('button');next.textContent='查看更多';next.onclick=()=>{next.remove();more(result.rows.at(-1).id)};list.append(next)
+     if(result.more??(result.rows.length===12)){
+      const next=document.createElement('button');next.className='gemMore';next.textContent='继续下翻 ↓';next.onclick=loadNext=()=>{loadNext=null;next.remove();more(result.rows.at(-1).id)};list.append(next)
      }else samples.forEach(d=>add(d,null))
-     status(result.rows.length||before?'点击作品查看大图':'还没有人发布，来做第一张吧！')
+     wallStatus.textContent=result.rows.length||before?'点击作品看大图 · 下滑查看更多':'还没有人发布，来做第一张吧！'
     }catch{
-     if(id!==epoch)return
+     if(before){wallStatus.textContent='加载失败 · 点此重试';wallStatus.onclick=()=>{wallStatus.onclick=null;more(before)};return}
+     if(!list.isConnected)return
      if(art&&!before)samples.forEach(d=>add(d,null))
      status('画廊未连接，仍可创作和导出 · 点此重试');$('jbStatus').onclick=gallery
     }
@@ -137,8 +189,8 @@ const openBooth=(()=>{
    more()
   }
   function view(d,row,own=false){
-   const back=own?()=>edit(d):gallery
-   const next=()=>{if(own||row)gallery();else if(!draft||confirm('用这个样例替换未发布的草稿？'))edit(JSON.parse(JSON.stringify(d)))}
+   const back=own?()=>edit(d):(resume||gallery)
+   const next=()=>{if(own||row)(own?gallery:back)();else if(!draft||confirm('用这个样例替换未发布的草稿？'))edit(JSON.parse(JSON.stringify(d)))}
    screen('GALLERY',own?'PNG / 1200':row?'NO. '+row.id:'样例','<div id="jbView"></div>',row||own?'GALLERY':'CREATE',next,back)
    const el=$('jbView'),tile=document.createElement('canvas');tile.width=tile.height=1200;paint(tile,d,art)
    const img=new Image();img.src=tile.toDataURL('image/png');img.alt=d.note||'贴钻卡片';el.append(img)
@@ -158,6 +210,7 @@ const openBooth=(()=>{
     const b=document.createElement('button');b.textContent='用这个样例创作';b.onclick=next;el.append(b);status('样例可自由修改')
    }else{
 
+    if(Number.isInteger(row.likes))el.append(heart(row,"view"))
     status('所有能访问本站的人都可以看到')
     if(secret||owner){
      const b=document.createElement('button');b.textContent='从画廊移除';el.append(b)
